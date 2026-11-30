@@ -47,6 +47,6 @@
 | RNF04 | Models desacoplados dos controllers (ORM Sequelize) |
 | RNF05 | Design conforme Manual do Centro Paula Souza (cores, tipografia, componentes) |
 | RNF06 | Responsivido (desktop e mobile) |
-| RNF07 | Execução 100% local (Node.js + MySQL), sem serviços pagos |
+| RNF07 | Execução 100% local (Node.js + MySQL ou PostgreSQL), sem serviços pagos |
 | RNF08 | Código comentado, em Português do Brasil, com nomes consistentes |
 | RNF09 | Estrutura de pastas escalável |

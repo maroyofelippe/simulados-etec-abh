@@ -9,13 +9,28 @@
     "dev": "nodemon server.js",
     "db:setup": "node database/setup.js",
     "db:migrate": "node database/migrate.js",
+    "db:test": "node database/test-connection.js",
     "db:backup:questoes": "node database/backup-questoes.js",
+    "db:exportar:conteudo-pg": "node database/backup-questoes.js --formato postgres --saida database/postgres/conteudo.sql",
+    "db:transferir": "node database/tools/transferir-mysql-para-postgres.js",
+    "db:converter:backup-pg": "node database/tools/converter-backup-mysql-para-pg.js",
     "seed": "node database/setup.js --seed"
   },
-  "keywords": ["simulados", "educacao", "etec", "saresp", "mvc", "express"],
+  "keywords": [
+    "simulados",
+    "educacao",
+    "etec",
+    "saresp",
+    "mvc",
+    "express",
+    "postgresql",
+    "mysql"
+  ],
   "author": "ETEC ABH",
   "license": "MIT",
-  "engines": { "node": "26.x" },
+  "engines": {
+    "node": "26.x"
+  },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.6",
@@ -28,6 +43,8 @@
     "multer": "^1.4.5-lts.1",
     "mysql2": "^3.11.0",
     "pdfkit": "^0.15.0",
+    "pg": "^8.23.1",
+    "pg-hstore": "^2.3.4",
     "sequelize": "^6.37.3"
   },
   "devDependencies": {

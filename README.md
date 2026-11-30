@@ -2,14 +2,14 @@
 
 Plataforma web para **criação, aplicação e análise de simulados educacionais** da ETEC Adhemar Batista Heméritas (ABH). Permite provas controladas (com detecção de perda de foco e bloqueio anti‑cola), geração aleatória de questões por aluno, importação de usuários e questões via CSV e dashboards estatísticos por unidade, turma e aluno.
 
-Projeto **didático**, construído em **Node.js + Express (MVC) + MySQL (Sequelize)**, seguindo o Manual de Identidade Visual do **Centro Paula Souza** (cores, tipografia Roboto/Roboto Slab e componentes).
+Projeto **didático**, construído em **Node.js + Express (MVC) + Sequelize**, compatível com **MySQL** e **PostgreSQL** (migração em andamento — veja [docs/MIGRACAO_POSTGRES.md](docs/MIGRACAO_POSTGRES.md)), seguindo o Manual de Identidade Visual do **Centro Paula Souza** (cores, tipografia Roboto/Roboto Slab e componentes).
 
 ---
 
 ## 1. Requisitos
 
 - **Node.js 18+** e **npm**
-- **MySQL 8+** rodando localmente
+- **MySQL 8+** ou **PostgreSQL 13+** (local ou gerenciado)
 - Navegador moderno
 
 ## 2. Instalação
@@ -20,7 +20,7 @@ npm install
 
 # 2) Configurar variáveis de ambiente
 cp .env.example .env
-# edite o .env com o usuário/senha do seu MySQL e uma JWT_SECRET forte
+# edite o .env: DB_DIALECT (mysql|postgres), usuário/senha do banco e uma JWT_SECRET forte
 #   node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 # 3) Criar e popular o banco (DDL + seeds + banco de questões)
@@ -47,19 +47,28 @@ Acesse **http://localhost:3000**.
 
 > **root:** logue como **Coordenador**, vá à tela inicial e clique em **"Elevar a root"**, informando a senha `ROOT_PASSWORD` do `.env` (padrão `RootEtec@2025`). O root pode alterar todos os dados do sistema, **exceto** a marcação de alternativas dos alunos.
 
-## 5. Configuração do MySQL (resumo)
+## 5. Configuração do banco (resumo)
 
-O `.env` controla a conexão:
+O `.env` controla a conexão. `DB_DIALECT` escolhe o banco:
 
 ```
+DB_DIALECT=postgres      # ou mysql
 DB_HOST=localhost
-DB_PORT=3306
+DB_PORT=5432             # 3306 no MySQL
 DB_NAME=simulados_etec_abh
-DB_USER=root
+DB_USER=postgres         # root no MySQL
 DB_PASS=sua_senha
 ```
 
-O comando `npm run db:setup` executa, em ordem: `database/ddl.sql`, `database/seeds.sql` e `database/banco_questoes.sql`. Também é possível rodar esses arquivos manualmente pelo MySQL Workbench ou CLI.
+| Comando | O que faz |
+|---|---|
+| `npm run db:setup` | Recria o banco. **MySQL:** `database/mysql/ddl.sql`, `seeds.sql`, `banco_questoes.sql`. **PostgreSQL:** `database/postgres/ddl.sql`, `seeds.sql`, `conteudo.sql` (ou `banco_questoes.sql`) e as migrações PG. |
+| `npm run db:migrate` | Aplica as migrações (`database/<dialeto>/migrations`). |
+| `npm run db:test` | Testa conexão, TLS e Sequelize. |
+| `npm run db:backup:questoes` | Backup do banco de questões (SQL no dialeto atual; `-- --formato postgres` gera SQL PG). |
+| `npm run db:transferir` | Copia todos os dados de um MySQL (`MYSQL_*`) para o PostgreSQL (`DB_*`). |
+
+Guia completo da migração: [docs/MIGRACAO_POSTGRES.md](docs/MIGRACAO_POSTGRES.md).
 
 ## 6. Fluxos principais
 
@@ -78,11 +87,13 @@ O comando `npm run db:setup` executa, em ordem: `database/ddl.sql`, `database/se
 simulados-etec-abh/
 ├── server.js                 # ponto de entrada
 ├── .env.example
-├── database/                 # DDL, seeds, banco de questões, setup
+├── database/                 # scripts (setup, migrate, backup, transferência)
+│   ├── mysql/                # DDL, seeds e migrações MySQL (legado)
+│   └── postgres/             # DDL, seeds e migrações PostgreSQL
 ├── docs/                     # endpoints, requisitos, DER, UML
 ├── exemplos/                 # CSVs de exemplo
 └── src/
-    ├── config/               # env + conexão Sequelize
+    ├── config/               # env + conexão Sequelize (DB_DIALECT)
     ├── models/               # camada MODEL (Sequelize)
     ├── controllers/          # camada CONTROLLER (regras de fluxo)
     ├── services/             # regras de negócio (sorteio, menção, csv, pdf, jwt)

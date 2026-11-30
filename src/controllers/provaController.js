@@ -364,7 +364,7 @@ exports.finalizar = async (req, res, next) => {
     await Resultado.upsert({
       prova_aplicada_id: prova.id, total_questoes: total, acertos,
       nota: nota.toFixed(2), mencao
-    });
+    }, { conflictFields: ['prova_aplicada_id'] }); // alvo do ON CONFLICT no PostgreSQL
 
     return res.json({ ok: true, redirect: `/aluno/provas/${prova.id}/resultado` });
   } catch (err) { next(err); }

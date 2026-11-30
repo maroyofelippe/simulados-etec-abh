@@ -45,7 +45,7 @@ async function iniciar() {
   try {
     await sequelize.authenticate();
     // eslint-disable-next-line no-console
-    console.log('✔ Conexão com MySQL estabelecida.');
+    console.log(`✔ Conexão com o banco (${sequelize.getDialect()}) estabelecida.`);
     app.listen(env.port, () => {
       // eslint-disable-next-line no-console
       console.log(`✔ Servidor rodando em http://localhost:${env.port} (${env.nodeEnv})`);
@@ -53,7 +53,7 @@ async function iniciar() {
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error('✖ Falha ao conectar no banco:', err.message);
-    console.error('  Verifique o .env e se o MySQL está ativo. Rode: npm run db:setup');
+    console.error('  Verifique o .env (DB_DIALECT, DB_HOST...) e se o servidor de banco está ativo. Rode: npm run db:setup');
     process.exit(1);
   }
 }

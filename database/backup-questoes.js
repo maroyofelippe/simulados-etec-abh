@@ -1,56 +1,71 @@
 // ==========================================================
-//  Gera um backup em DML (INSERT ... ON DUPLICATE KEY UPDATE) do banco de
-//  questões e de suas tabelas dependentes: disciplinas, textos_apoio,
-//  questoes e alternativas — nessa ordem, para respeitar as FKs.
+//  Gera um backup em DML do banco de questões e de suas tabelas
+//  dependentes: disciplinas, textos_apoio, questoes e alternativas —
+//  nessa ordem, para respeitar as FKs.
 //
 //  Uso:
 //    npm run db:backup:questoes
-//    (ou: node database/backup-questoes.js)
+//      -> lê do banco do .env (DB_DIALECT) e gera SQL no MESMO dialeto
+//    node database/backup-questoes.js --formato postgres
+//      -> gera SQL para PostgreSQL, mesmo lendo de um MySQL
+//    node database/backup-questoes.js --formato postgres --saida database/postgres/conteudo.sql
+//      -> gera o conteudo.sql usado pelo setup do PostgreSQL
+//         (substitui banco_questoes.sql + migrações de conteúdo do MySQL)
 //
-//  Gera dois arquivos em database/backups/:
-//    - questoes_backup_<AAAAMMDD_HHMMSS>.sql  (arquivo com carimbo de data/hora)
-//    - questoes_backup_latest.sql             (sempre sobrescrito com a versão mais recente)
+//  Sem --saida, gera dois arquivos em database/backups/:
+//    - questoes_backup_<dialeto>_<AAAAMMDD_HHMMSS>.sql
+//    - questoes_backup_<dialeto>_latest.sql
 //
-//  O arquivo gerado é idempotente (ON DUPLICATE KEY UPDATE) e preserva os
-//  IDs originais, então pode ser reaplicado com segurança em outro banco
-//  (ex.: produção) via:
-//    mysql -u USUARIO -p NOME_DO_BANCO < database/backups/questoes_backup_latest.sql
+//  O arquivo é idempotente e preserva os IDs originais:
+//    MySQL      -> INSERT ... ON DUPLICATE KEY UPDATE
+//    PostgreSQL -> INSERT ... ON CONFLICT (id) DO UPDATE  + setval()
 //
 //  Atenção: questoes.autor_id / textos_apoio.autor_id referenciam
-//  usuarios(id) e questoes.turma_id referencia turmas(id). O script desliga
-//  temporariamente FOREIGN_KEY_CHECKS durante a restauração para não
-//  depender da ordem/existência prévia desses registros; garanta, ainda
-//  assim, que os usuários referenciados existam no banco de destino antes
-//  de usar os dados restaurados em produção.
-//
-//  Requer as variáveis do .env (DB_HOST, DB_USER, DB_PASS, DB_NAME...).
+//  usuarios(id) e questoes.turma_id referencia turmas(id). Na restauração
+//  as FKs são relaxadas (MySQL: FOREIGN_KEY_CHECKS=0; PostgreSQL: autor_id /
+//  turma_id inexistentes no destino viram NULL). Garanta que os usuários
+//  referenciados existam no destino para manter a autoria.
 // ==========================================================
 const fs = require('fs');
 const path = require('path');
-const mysql = require('mysql2/promise');
-require('dotenv').config();
-const { sslOptions } = require('./_ssl');
+const { conectar, escaparPg } = require('./_conexao');
 
 const TABELAS = [
-  {
-    nome: 'disciplinas',
-    colunas: ['id', 'nome', 'area', 'criado_em', 'atualizado_em']
-  },
-  {
-    nome: 'textos_apoio',
-    colunas: ['id', 'titulo', 'conteudo', 'disciplina_id', 'autor_id', 'criado_em', 'atualizado_em']
-  },
+  { nome: 'disciplinas', colunas: ['id', 'nome', 'area', 'criado_em', 'atualizado_em'] },
+  { nome: 'textos_apoio', colunas: ['id', 'titulo', 'conteudo', 'disciplina_id', 'autor_id', 'criado_em', 'atualizado_em'] },
   {
     nome: 'questoes',
-    colunas: ['id', 'enunciado', 'dificuldade', 'tema', 'serie', 'gabarito', 'disciplina_id', 'turma_id', 'autor_id', 'texto_apoio_id', 'ativa', 'criado_em', 'atualizado_em']
+    colunas: ['id', 'enunciado', 'dificuldade', 'tema', 'serie', 'origem', 'gabarito', 'disciplina_id', 'turma_id', 'autor_id', 'texto_apoio_id', 'ativa', 'criado_em', 'atualizado_em']
   },
-  {
-    nome: 'alternativas',
-    colunas: ['id', 'questao_id', 'letra', 'texto', 'criado_em', 'atualizado_em']
-  }
+  { nome: 'alternativas', colunas: ['id', 'questao_id', 'letra', 'texto', 'criado_em', 'atualizado_em'] }
 ];
 
+// Colunas booleanas (o MySQL devolve 0/1; o PostgreSQL exige TRUE/FALSE)
+const BOOLEANAS = new Set(['ativa']);
+
+// No PostgreSQL não existe "SET FOREIGN_KEY_CHECKS=0". Equivalente: dentro de
+// uma transação, remove as FKs de autor/turma, carrega os dados, zera as
+// referências a usuários/turmas inexistentes no destino e recria as FKs.
+const PG_INICIO = `BEGIN;
+ALTER TABLE textos_apoio DROP CONSTRAINT IF EXISTS fk_texto_apoio_autor;
+ALTER TABLE questoes     DROP CONSTRAINT IF EXISTS fk_questao_autor;
+ALTER TABLE questoes     DROP CONSTRAINT IF EXISTS fk_questao_turma;`;
+
+const PG_FIM = `-- Autor/turma inexistentes no banco de destino -> NULL
+UPDATE textos_apoio SET autor_id = NULL WHERE autor_id IS NOT NULL AND autor_id NOT IN (SELECT id FROM usuarios);
+UPDATE questoes     SET autor_id = NULL WHERE autor_id IS NOT NULL AND autor_id NOT IN (SELECT id FROM usuarios);
+UPDATE questoes     SET turma_id = NULL WHERE turma_id IS NOT NULL AND turma_id NOT IN (SELECT id FROM turmas);
+ALTER TABLE textos_apoio ADD CONSTRAINT fk_texto_apoio_autor FOREIGN KEY (autor_id) REFERENCES usuarios(id);
+ALTER TABLE questoes     ADD CONSTRAINT fk_questao_autor     FOREIGN KEY (autor_id) REFERENCES usuarios(id);
+ALTER TABLE questoes     ADD CONSTRAINT fk_questao_turma     FOREIGN KEY (turma_id) REFERENCES turmas(id);
+COMMIT;`;
+
 const LOTE = 200; // linhas por INSERT multi-valor
+
+function argumento(nome) {
+  const i = process.argv.indexOf(`--${nome}`);
+  return i > -1 ? process.argv[i + 1] : null;
+}
 
 function timestamp() {
   const d = new Date();
@@ -59,84 +74,81 @@ function timestamp() {
 }
 
 async function gerarBackup() {
-  const conn = await mysql.createConnection({
-    host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '3306', 10),
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASS || '',
-    database: process.env.DB_NAME || 'simulados_etec_abh',
-    ...sslOptions()
-  });
+  const db = await conectar();
+  const formato = (argumento('formato') || db.dialeto).replace(/^postgresql$|^pg$/, 'postgres');
+  if (!['mysql', 'postgres'].includes(formato)) throw new Error(`--formato inválido: ${formato}`);
+  const pg = formato === 'postgres';
+  const esc = pg ? escaparPg : db.escape;
 
   const linhas = [];
   linhas.push('-- ==========================================================');
   linhas.push('--  Backup DML — banco de questões (disciplinas, textos_apoio,');
   linhas.push('--  questoes, alternativas)');
-  linhas.push(`--  Gerado em: ${new Date().toISOString()}`);
-  linhas.push('--  Gerado por: database/backup-questoes.js (npm run db:backup:questoes)');
-  linhas.push('--');
-  linhas.push('--  Reaplicável com segurança (ON DUPLICATE KEY UPDATE), preserva IDs.');
-  linhas.push('--  Requer que os usuarios/turmas referenciados por autor_id/turma_id');
-  linhas.push('--  já existam no banco de destino para terem sentido funcional.');
+  linhas.push(`--  Gerado em: ${new Date().toISOString()}  (origem: ${db.dialeto}, formato: ${formato})`);
+  linhas.push('--  Gerado por: database/backup-questoes.js');
+  linhas.push('--  Reaplicável com segurança, preserva IDs.');
   linhas.push('-- ==========================================================');
-  linhas.push('SET FOREIGN_KEY_CHECKS=0;');
+  linhas.push(pg ? PG_INICIO : 'SET FOREIGN_KEY_CHECKS=0;');
   linhas.push('');
 
   const resumo = {};
+  try {
+    for (const tabela of TABELAS) {
+      const rows = await db.query(`SELECT ${tabela.colunas.join(', ')} FROM ${tabela.nome} ORDER BY id`);
+      resumo[tabela.nome] = rows.length;
+      linhas.push(`-- ---------- ${tabela.nome} (${rows.length} linhas) ----------`);
+      if (!rows.length) { linhas.push(''); continue; }
 
-  for (const tabela of TABELAS) {
-    const [rows] = await conn.query(`SELECT ${tabela.colunas.join(', ')} FROM ${tabela.nome} ORDER BY id`);
-    resumo[tabela.nome] = rows.length;
+      const naoPk = tabela.colunas.filter((c) => c !== 'id');
+      const conflito = pg
+        ? `ON CONFLICT (id) DO UPDATE SET ${naoPk.map((c) => `${c} = EXCLUDED.${c}`).join(', ')};`
+        : `ON DUPLICATE KEY UPDATE ${naoPk.map((c) => `${c}=VALUES(${c})`).join(', ')};`;
 
-    linhas.push(`-- ---------- ${tabela.nome} (${rows.length} linhas) ----------`);
+      for (let i = 0; i < rows.length; i += LOTE) {
+        const valores = rows.slice(i, i + LOTE).map((row) => {
+          const vals = tabela.colunas.map((c) => {
+            let v = row[c];
+            if (BOOLEANAS.has(c) && v !== null && v !== undefined) v = Boolean(Number(v));
+            return esc(v);
+          });
+          return `(${vals.join(',')})`;
+        });
+        linhas.push(`INSERT INTO ${tabela.nome} (${tabela.colunas.join(',')}) VALUES`);
+        linhas.push(valores.join(',\n'));
+        linhas.push(conflito);
+        linhas.push('');
+      }
 
-    if (rows.length === 0) {
-      linhas.push(`-- (nenhuma linha em ${tabela.nome})`);
-      linhas.push('');
-      continue;
+      const [{ maxId }] = await db.query(`SELECT MAX(id) AS "maxId" FROM ${tabela.nome}`);
+      if (maxId) {
+        linhas.push(pg
+          ? `SELECT setval(pg_get_serial_sequence('${tabela.nome}', 'id'), (SELECT MAX(id) FROM ${tabela.nome}) + 1, false);`
+          : `ALTER TABLE ${tabela.nome} AUTO_INCREMENT = ${Number(maxId) + 1};`);
+        linhas.push('');
+      }
     }
-
-    const colunasNaoPk = tabela.colunas.filter((c) => c !== 'id');
-    const updateClause = colunasNaoPk.map((c) => `${c}=VALUES(${c})`).join(', ');
-
-    for (let i = 0; i < rows.length; i += LOTE) {
-      const lote = rows.slice(i, i + LOTE);
-      const valores = lote.map((row) => {
-        const vals = tabela.colunas.map((c) => conn.escape(row[c]));
-        return `(${vals.join(',')})`;
-      });
-      linhas.push(`INSERT INTO ${tabela.nome} (${tabela.colunas.join(',')}) VALUES`);
-      linhas.push(valores.join(',\n') + '');
-      linhas.push(`ON DUPLICATE KEY UPDATE ${updateClause};`);
-      linhas.push('');
-    }
-
-    const [[{ maxId }]] = await conn.query(`SELECT MAX(id) AS maxId FROM ${tabela.nome}`);
-    if (maxId) {
-      linhas.push(`ALTER TABLE ${tabela.nome} AUTO_INCREMENT = ${maxId + 1};`);
-      linhas.push('');
-    }
+  } finally {
+    await db.end();
   }
 
-  linhas.push('SET FOREIGN_KEY_CHECKS=1;');
-
-  await conn.end();
-
-  const dir = path.join(__dirname, 'backups');
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
+  linhas.push(pg ? PG_FIM : 'SET FOREIGN_KEY_CHECKS=1;');
   const conteudo = linhas.join('\n') + '\n';
-  const arquivoComData = path.join(dir, `questoes_backup_${timestamp()}.sql`);
-  const arquivoLatest = path.join(dir, 'questoes_backup_latest.sql');
 
-  fs.writeFileSync(arquivoComData, conteudo, 'utf8');
-  fs.writeFileSync(arquivoLatest, conteudo, 'utf8');
+  const saida = argumento('saida');
+  const arquivos = [];
+  if (saida) {
+    arquivos.push(path.resolve(saida));
+  } else {
+    const dir = path.join(__dirname, 'backups');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    arquivos.push(path.join(dir, `questoes_backup_${formato}_${timestamp()}.sql`));
+    arquivos.push(path.join(dir, `questoes_backup_${formato}_latest.sql`));
+  }
+  arquivos.forEach((a) => fs.writeFileSync(a, conteudo, 'utf8'));
 
   console.log('✔ Backup gerado com sucesso:');
-  for (const [tabela, qtd] of Object.entries(resumo)) {
-    console.log(`  - ${tabela}: ${qtd} linhas`);
-  }
-  console.log(`\nArquivos:\n  ${arquivoComData}\n  ${arquivoLatest}`);
+  for (const [tabela, qtd] of Object.entries(resumo)) console.log(`  - ${tabela}: ${qtd} linhas`);
+  console.log(`\nArquivo(s):\n  ${arquivos.join('\n  ')}`);
 }
 
 gerarBackup().catch((err) => {

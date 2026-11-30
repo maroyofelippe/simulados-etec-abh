@@ -103,7 +103,11 @@ exports.salvarResposta = async (req, res, next) => {
     if (!(nota >= 1 && nota <= 5)) return res.status(400).json({ erro: 'Nota inválida (1 a 5).' });
     if (!aplicacao.ordem_afirmacoes.includes(afirmacaoId)) return res.status(400).json({ erro: 'Afirmação inválida.' });
 
-    await VocResposta.upsert({ aplicacao_id: aplicacao.id, afirmacao_id: afirmacaoId, nota });
+    // conflictFields: alvo do ON CONFLICT no PostgreSQL (ignorado no MySQL)
+    await VocResposta.upsert(
+      { aplicacao_id: aplicacao.id, afirmacao_id: afirmacaoId, nota },
+      { conflictFields: ['aplicacao_id', 'afirmacao_id'] }
+    );
     const respondidas = await VocResposta.count({ where: { aplicacao_id: aplicacao.id } });
     return res.json({ ok: true, respondidas, total: aplicacao.ordem_afirmacoes.length });
   } catch (err) { next(err); }
@@ -137,7 +141,9 @@ exports.finalizar = async (req, res, next) => {
         aplicacao_id: aplicacao.id, pergunta_id: p.id,
         resposta: String(enviadas[p.id] || '').trim().slice(0, 2000)
       })),
-      { updateOnDuplicate: ['resposta'], transaction: t }
+      // conflictAttributes: alvo do ON CONFLICT no PostgreSQL (sem ele o Sequelize
+      // usaria a PK "id" e a unique (aplicacao_id, pergunta_id) geraria erro)
+      { updateOnDuplicate: ['resposta'], conflictAttributes: ['aplicacao_id', 'pergunta_id'], transaction: t }
     );
 
     // Cálculo sempre no servidor
